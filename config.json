@@ -1,0 +1,14 @@
+{
+  "base_url": "https://api.india.delta.exchange",
+  "symbol": "BTCUSD",
+  "risk_per_leg": 0.01,
+  "max_leverage": 5.0,
+  "max_contracts_per_leg": 5000,
+  "exchange_leverage": 10,
+  "daily_loss_limit": 0.05,
+  "entry_grace_minutes": 15,
+  "candle_delay_seconds": 15,
+  "candle_wait_max_seconds": 180,
+  "paper_balance": 10000.0,
+  "kill_file": "STOP"
+}
