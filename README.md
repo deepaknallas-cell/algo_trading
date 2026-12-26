@@ -30,6 +30,7 @@ Past results do not guarantee future results.
 | `delta_client.py` | Delta India REST client (HMAC auth, retries) |
 | `BOSChoCH_strategy1/2/3/4.py` | Strategy versions + backtests (`python BOSChoCH_strategy4.py --update`) |
 | `pine/BOSChoCH_strategy1.pine` | TradingView version of strategy 1 |
+| `report.py` | Status report: open trades, closed trades with PnL, analytics |
 | `tests/` | Edge-case tests and a candle-by-candle replay dry run |
 
 ## Setup
@@ -48,7 +49,7 @@ Price history is stored in `data/` (strategy 4's bot keeps its own copy, `btcusd
 ```bash
 python main.py                 # strategy 4, DRY RUN (paper money), one cycle per closed 15m candle, runs forever
 python main.py --once          # one cycle, then exit — for Windows Task Scheduler / cron every 15 min
-python main.py --status        # state + position
+python main.py --status        # open trades, closed trades, PnL, analytics (works while the bot runs)
 python main.py --v3            # strategy 3, dry run (can run next to strategy 4)
 python main.py --v3 --live     # strategy 3, LIVE trading (asks you to type LIVE; --yes skips the prompt)
 python main.py --v3 --flatten --live          # close all bot positions and cancel its stops
@@ -58,6 +59,9 @@ python main.py --v3 --clear-safe-mode --live  # resume after you have checked a 
 Live mode reads `DELTA_API_KEY` and `DELTA_API_SECRET` from the environment or a local `.env` file
 (never commit it). The API key must allow trading (not withdrawals) and must whitelist the IP of the machine running
 the bot. Settings are in `config.json` (created with defaults on first run).
+
+The bot prints the same report after every 15m candle and writes it to `logs/bot_v4.log`. Every order is also saved in
+`bot_trades_paper_v4.csv`. PnL is after fees, without funding.
 
 ## Safety behaviour
 

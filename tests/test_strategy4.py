@@ -10,6 +10,7 @@ import BOSChoCH_strategy1 as S1      # noqa: E402
 import BOSChoCH_strategy4 as S4      # noqa: E402
 import engine                        # noqa: E402
 import main                          # noqa: E402
+import report                        # noqa: E402
 from engine import LEGS_V4, Bot, Desired  # noqa: E402
 from executors import PaperExchange  # noqa: E402
 from test_bot import CFG, T0, candles     # noqa: E402
@@ -56,3 +57,35 @@ def test_v4_refuses_live(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["main.py", "--live"])
     with pytest.raises(SystemExit, match="paper only"):
         main.main()
+
+
+def test_report_pnl_equals_the_change_in_the_paper_account(tmp_path, monkeypatch):
+    times = [T0 + M15 * k for k in range(4)]
+    a, c = Desired(1, 49_000.0, times[0]), Desired(-1, 51_000.0, times[1])
+    none = {"A": None, "B": None, "C": None}
+    seq = iter([({**none, "A": a}, times[0]), ({**none, "A": a, "C": c}, times[1]), ({**none, "C": c}, times[2]), (none, times[3])])
+    monkeypatch.setattr(engine, "evaluate_v4", lambda df: next(seq))
+    ex = PaperExchange(10_000.0)
+    bot = Bot(ex, CFG, str(tmp_path / "s.json"), str(tmp_path / "t.csv"), "test", LEGS_V4)
+    for t, px, hi in zip(times, (50_000.0, 50_400.0, 50_800.0, 50_900.0), (50_000.0, 50_400.0, 50_800.0, 51_200.0)):
+        ex.on_candle(px, hi, px, px)                                 # A: strategy exit with profit, C: stopped out
+        bot.cycle(candles(t, px))
+        text = report.build(bot, px, bot.now, 10_000.0)
+        if t == times[1]:
+            assert "15m BOS      LONG" in text and "none yet" in text and "waiting for a signal" in text
+    done = report.closed_trades(bot.trades_path, ex.cv)
+    assert [(x["leg"], x["pnl"] > 0) for x in done] == [("A", True), ("C", False)] and ex.position() == 0
+    assert abs(sum(x["pnl"] for x in done) - (ex.cash - 10_000.0)) < 1e-6
+    assert "2 trades | 1 won, 1 lost" in text and "stop hit" in text
+
+
+def test_stop_that_fills_while_we_close_is_still_recorded(tmp_path, monkeypatch):
+    seq = iter([({"A": Desired(1, 49_000.0, T0), "B": None, "C": None}, T0)])
+    monkeypatch.setattr(engine, "evaluate_v4", lambda df: next(seq))
+    ex = PaperExchange(10_000.0)
+    bot = Bot(ex, CFG, str(tmp_path / "s.json"), str(tmp_path / "t.csv"), "test", LEGS_V4)
+    ex.on_candle(50_000.0, 50_000.0, 50_000.0, 50_000.0)
+    bot.cycle(candles(T0, 50_000.0))
+    ex.on_candle(49_000.0, 49_000.0, 48_900.0, 48_900.0)              # filled after reconcile, before _close
+    bot._close("A", "strategy exit")
+    assert [x["reason"] for x in report.closed_trades(bot.trades_path, ex.cv)] == ["STOP (exchange)"]

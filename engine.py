@@ -25,6 +25,7 @@ import BOSChoCH_strategy2 as S2
 import BOSChoCH_strategy3 as S3
 import BOSChoCH_strategy4 as S4
 from executors import round_stop
+from report import pnl
 
 log = logging.getLogger("engine")
 LEGS = ("A", "B")
@@ -133,11 +134,7 @@ class Bot:
                 continue
             st = self.ex.order_state(leg["stop_id"])
             if st == "filled":
-                px = self.ex.fill_price(leg["stop_id"]) or leg["sl"]
-                log.info("leg %s stopped out on the exchange @ %s", name, px)
-                self._trade_log(time=self._ts(), mode=self.mode, leg=name, action="EXIT", qty=leg["qty"],
-                                side="sell" if leg["dir"] > 0 else "buy", price=px, reason="STOP (exchange)")
-                self.state["legs"][name] = None
+                self._stopped(name)
                 explained = True
             elif st in ("cancelled", "unknown"):
                 log.warning("leg %s stop order %s is %s - re-placing", name, leg["stop_id"], st)
@@ -160,30 +157,41 @@ class Bot:
                            f"(manual trade or unknown fill?)")
 
     # ------------------------------------------------------------------ actions
+    def _exit_done(self, name, qty, px, reason):
+        """Record a closed leg: log line with its PnL, trade file, state."""
+        leg = self.state["legs"][name]
+        result = pnl(leg["dir"], qty, leg["entry"], px, self.ex.cv) if px else float("nan")
+        log.info("leg %s CLOSED (%s): %s %d, entry %.1f -> exit %s, PnL %+.2f", name, reason,
+                 "LONG" if leg["dir"] > 0 else "SHORT", qty, leg["entry"], f"{px:.1f}" if px else "unknown", result)
+        self._trade_log(time=self._ts(), mode=self.mode, leg=name, action="EXIT", qty=qty,
+                        side="sell" if leg["dir"] > 0 else "buy", price=px, reason=reason)
+        self.state["legs"][name] = None
+
+    def _stopped(self, name):
+        leg = self.state["legs"][name]
+        self._exit_done(name, leg["qty"], self.ex.fill_price(leg["stop_id"]) or leg["sl"], "STOP (exchange)")
+
     def _close(self, name, reason):
         leg = self.state["legs"][name]
         st = self.ex.order_state(leg["stop_id"])
         if st == "filled":                                          # stop beat us to it
-            self.state["legs"][name] = None
+            self._stopped(name)
             return
         if st == "open":
             try:
                 self.ex.cancel(leg["stop_id"])
             except Exception as e:
                 if self.ex.order_state(leg["stop_id"]) == "filled":
-                    self.state["legs"][name] = None
+                    self._stopped(name)
                     return
                 # a live stop left behind could later open a position by itself: stop and ask a human
                 self._safe(f"could not cancel stop {leg['stop_id']} of leg {name}: {e}")
                 return
             if self.ex.order_state(leg["stop_id"]) == "filled":     # filled while cancelling
-                self.state["legs"][name] = None
+                self._stopped(name)
                 return
         qty, px = self.ex.market(-leg["dir"], leg["qty"], f"v3{name}x{int(time.time())}")
-        log.info("leg %s closed (%s): %s %d @ %s", name, reason, "sell" if leg["dir"] > 0 else "buy", qty, px)
-        self._trade_log(time=self._ts(), mode=self.mode, leg=name, action="EXIT", qty=qty,
-                        side="sell" if leg["dir"] > 0 else "buy", price=px, reason=reason)
-        self.state["legs"][name] = None
+        self._exit_done(name, qty, px, reason)
 
     def _open(self, name, want, price, now):
         if self.state["safe_mode"]:
@@ -204,6 +212,8 @@ class Bot:
         sl = round_stop(want.sl, self.ex.tick, want.dir)
         leg = dict(dir=int(want.dir), qty=int(filled), entry=float(px or price), sl=float(sl), stop_id=None, signal_time=str(want.signal_time))
         self.state["legs"][name] = leg
+        self._trade_log(time=now, mode=self.mode, leg=name, action="ENTRY", qty=filled,
+                        side="buy" if want.dir > 0 else "sell", price=leg["entry"], stop=sl, reason="signal")
         try:
             leg["stop_id"] = self.ex.stop(-want.dir, filled, sl, tag + "s")
         except Exception as e:                                       # never hold an unprotected position
@@ -212,8 +222,6 @@ class Bot:
             self._close(name, "stop order failed")
             return
         log.info("leg %s OPEN %s %d @ %s, stop %.1f", name, "LONG" if want.dir > 0 else "SHORT", filled, px, sl)
-        self._trade_log(time=now, mode=self.mode, leg=name, action="ENTRY", qty=filled,
-                        side="buy" if want.dir > 0 else "sell", price=px, stop=sl, reason="signal")
 
     def _trail(self, name, want):
         leg = self.state["legs"][name]
@@ -243,7 +251,7 @@ class Bot:
     # ------------------------------------------------------------------ cycle
     def cycle(self, df15):
         desired, now = (evaluate_v4 if "C" in self.legs else evaluate)(df15)
-        self.now = now
+        self.now, self.desired = now, desired
         price = float(df15.close.iloc[-1])
         self.reconcile()
         if self.state["last_decision"] and pd.Timestamp(self.state["last_decision"]) >= now:

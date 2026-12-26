@@ -3,7 +3,7 @@
   python main.py                     dry run (paper), runs forever, one cycle per closed 15m candle
   python main.py --once              one cycle and exit (for Task Scheduler / cron every 15 minutes)
   python main.py --v3 --live         LIVE trading, strategy 3 only (needs DELTA_API_KEY / DELTA_API_SECRET in env or .env)
-  python main.py --status            show state and exchange position
+  python main.py --status            show open trades, closed trades, PnL and analytics (works while the bot runs)
   python main.py --flatten           close everything the bot holds and cancel its stops
   python main.py --clear-safe-mode
 
@@ -25,6 +25,7 @@ import traceback
 import pandas as pd
 
 import BOSChoCH_strategy1 as S1
+import report
 from BOSChoCH_strategy4 import RISK4
 from delta_client import DeltaClient, DeltaError
 from engine import LEGS, LEGS_V4, Bot, SafeMode
@@ -158,6 +159,14 @@ def feed_paper(bot, df):
     bot.state["paper_last_candle"] = str(df.index[-1])
 
 
+def status_text(bot, cfg, price=None):
+    now = getattr(bot, "now", None) or pd.Timestamp(bot.state["last_decision"] or pd.Timestamp.now("UTC"))
+    paper = isinstance(bot.ex, PaperExchange)
+    if price is None:                                                  # --status: paper uses the last candle it has seen
+        price = (bot.ex.last or float(S1.load().close.iloc[-1])) if paper else float(bot.ex.c.ticker(cfg["symbol"])["mark_price"])
+    return report.build(bot, price, now, cfg["paper_balance"] if paper else None)
+
+
 def run_cycle(bot, cfg):
     df = closed_candles(cfg)
     if df is None:
@@ -165,6 +174,7 @@ def run_cycle(bot, cfg):
     feed_paper(bot, df)
     bot.cycle(df)
     bot.save()
+    log.info("status\n%s", status_text(bot, cfg, float(df.close.iloc[-1])))
 
 
 def main():
@@ -187,7 +197,8 @@ def main():
         if os.path.exists(v3_data) and not os.path.exists(S1.DATA):
             shutil.copyfile(v3_data, S1.DATA)
     mode = "live" if args.live else "paper"
-    _lock = InstanceLock(os.path.join(HERE, f".bot_{mode}{'' if args.v3 else '_v4'}.lock"))
+    _lock = None if args.status else InstanceLock(                  # --status only reads, so it works while the bot runs
+        os.path.join(HERE, f".bot_{mode}{'' if args.v3 else '_v4'}.lock"))
     try:
         bot, mode = make_bot(args, cfg)
     except SafeMode as e:
@@ -196,8 +207,8 @@ def main():
         raise SystemExit(f"exchange error at startup: {e}")
 
     if args.status:
-        print(json.dumps({k: v for k, v in bot.state.items() if k != "paper"}, indent=2, default=str))
         try:
+            print(status_text(bot, cfg))
             print(f"exchange position: {bot.ex.position()} contracts, equity {bot.ex.balance():.2f}")
         except DeltaError as e:
             raise SystemExit(f"exchange error: {e}")
@@ -231,6 +242,7 @@ def main():
             return
         nxt = (int(time.time()) // 900 + 1) * 900 + cfg["candle_delay_seconds"]
         try:
+            log.info("next check at %s UTC", time.strftime("%H:%M:%S", time.gmtime(nxt)))
             while time.time() < nxt:
                 time.sleep(min(5, max(0.0, nxt - time.time())))
         except KeyboardInterrupt:

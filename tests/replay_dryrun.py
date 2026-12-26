@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import BOSChoCH_strategy1 as S1      # noqa: E402
 import BOSChoCH_strategy3 as S3      # noqa: E402
 import BOSChoCH_strategy4 as S4      # noqa: E402
+import report                        # noqa: E402
 import main as M                     # noqa: E402
 from engine import LEGS, LEGS_V4, Bot  # noqa: E402
 from executors import PaperExchange  # noqa: E402
@@ -43,6 +44,7 @@ trades = pd.read_csv(os.path.join(tmp, "t.csv")) if os.path.exists(os.path.join(
 print(f"\nreplayed {len(steps)} candles, safe_mode={bot.state['safe_mode']} ({bot.state['safe_reason']})")
 print(f"final position {ex.position()}, equity {ex.balance():.2f}")
 print(trades.to_string(index=False) if len(trades) else "no bot trades")
+print(report.build(bot, float(df.close.iloc[-1]), bot.now, 10_000.0))
 bt, _, _ = (S4 if v4 else S3).backtest(df)
 bt = bt[bt.entry_time >= start]
 print("\nbacktest trades with entries in the same window:")

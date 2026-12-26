@@ -27,11 +27,12 @@ class PaperExchange:
 
     # state for persistence across restarts
     def dump(self):
-        return dict(cash=self.cash, pos=self.pos, avg=self.avg, orders=self.orders, n=self._n)
+        return dict(cash=self.cash, pos=self.pos, avg=self.avg, orders=self.orders, n=self._n, last=self.last)
 
     def load(self, d):
         if d:
             self.cash, self.pos, self.avg, self.orders, self._n = d["cash"], d["pos"], d["avg"], d["orders"], d["n"]
+            self.last = d.get("last")
 
     def _fill(self, d, qty, px):
         """Apply a fill of qty contracts in direction d at px to the netted position; realise P&L on reductions."""
