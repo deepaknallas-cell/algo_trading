@@ -1,11 +1,14 @@
-"""BOSChoCH_strategy3 trading bot for Delta Exchange India (BTCUSD perpetual).
+"""BOSChoCH_strategy4 trading bot for Delta Exchange India (BTCUSD perpetual).
 
   python main.py                     dry run (paper), runs forever, one cycle per closed 15m candle
   python main.py --once              one cycle and exit (for Task Scheduler / cron every 15 minutes)
-  python main.py --live              LIVE trading (needs DELTA_API_KEY / DELTA_API_SECRET in env or .env)
-  python main.py --status [--live]   show state and exchange position
-  python main.py --flatten [--live]  close everything the bot holds and cancel its stops
-  python main.py --clear-safe-mode [--live]
+  python main.py --v3 --live         LIVE trading, strategy 3 only (needs DELTA_API_KEY / DELTA_API_SECRET in env or .env)
+  python main.py --status            show state and exchange position
+  python main.py --flatten           close everything the bot holds and cancel its stops
+  python main.py --clear-safe-mode
+
+Strategy 4 is the default and PAPER ONLY. Add --v3 to any command for strategy 3 (paper, or live with --live).
+Each strategy has its own state, trades, log and data files, so both can run at the same time.
 
 Stop trading at any time: create a file named STOP in this folder (no new entries; exits and stops still work).
 """
@@ -14,6 +17,7 @@ import json
 import logging
 import logging.handlers
 import os
+import shutil
 import sys
 import time
 import traceback
@@ -21,15 +25,17 @@ import traceback
 import pandas as pd
 
 import BOSChoCH_strategy1 as S1
+from BOSChoCH_strategy4 import RISK4
 from delta_client import DeltaClient, DeltaError
-from engine import Bot, SafeMode
+from engine import LEGS, LEGS_V4, Bot, SafeMode
 from executors import DeltaExchange, PaperExchange
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_CFG = {
     "base_url": "https://api.india.delta.exchange",
     "symbol": "BTCUSD",
-    "risk_per_leg": 0.01,            # equity risked at each leg's stop
+    "risk_per_leg": 0.01,            # strategy 3: equity risked at each leg's stop
+    "risk_per_leg_v4": round(RISK4, 5),  # strategy 4: 3 legs, the same 2% in total
     "max_leverage": 5.0,             # cap per leg (notional / equity)
     "max_contracts_per_leg": 5000,   # hard cap (5000 contracts = 5 BTC)
     "exchange_leverage": 10,         # margin setting on Delta; real exposure is set by the sizing above
@@ -51,7 +57,8 @@ def load_config():
     with open(path, encoding="utf-8") as f:
         cfg = {**DEFAULT_CFG, **json.load(f)}
     cfg["kill_file"] = os.path.join(HERE, cfg["kill_file"])
-    assert 0 < cfg["risk_per_leg"] <= 0.05, "risk_per_leg must be in (0, 5%]"
+    for k in ("risk_per_leg", "risk_per_leg_v4"):
+        assert 0 < cfg[k] <= 0.05, f"{k} must be in (0, 5%]"
     assert 0 < cfg["max_leverage"] <= 10, "max_leverage must be in (0, 10]"
     return cfg
 
@@ -69,10 +76,10 @@ def load_keys():
     return key, sec
 
 
-def setup_logging():
+def setup_logging(name="bot.log"):
     os.makedirs(os.path.join(HERE, "logs"), exist_ok=True)
     fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S")
-    fh = logging.handlers.RotatingFileHandler(os.path.join(HERE, "logs", "bot.log"), maxBytes=5_000_000,
+    fh = logging.handlers.RotatingFileHandler(os.path.join(HERE, "logs", name), maxBytes=5_000_000,
                                               backupCount=5, encoding="utf-8")
     sh = logging.StreamHandler(sys.stdout)
     for h in (fh, sh):
@@ -123,6 +130,7 @@ def closed_candles(cfg):
 
 def make_bot(args, cfg):
     mode = "live" if args.live else "paper"
+    sfx = "" if args.v3 else "_v4"
     if args.live:
         key, sec = load_keys()
         if not (key and sec):
@@ -132,7 +140,8 @@ def make_bot(args, cfg):
                            cfg["exchange_leverage"] if trading else None)
     else:
         ex = PaperExchange(cfg["paper_balance"])
-    bot = Bot(ex, cfg, os.path.join(HERE, f"state_{mode}.json"), os.path.join(HERE, f"bot_trades_{mode}.csv"), mode)
+    bot = Bot(ex, cfg, os.path.join(HERE, f"state_{mode}{sfx}.json"), os.path.join(HERE, f"bot_trades_{mode}{sfx}.csv"), mode,
+              LEGS if args.v3 else LEGS_V4)
     if not args.live:
         ex.load(bot.state.get("paper"))
     return bot, mode
@@ -166,11 +175,19 @@ def main():
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--flatten", action="store_true")
     ap.add_argument("--clear-safe-mode", action="store_true")
+    ap.add_argument("--v3", action="store_true", help="run strategy 3 instead of strategy 4")
     args = ap.parse_args()
-    setup_logging()
+    if args.live and not args.v3:
+        raise SystemExit("strategy 4 is paper only; for live trading with strategy 3 use --v3 --live")
+    setup_logging("bot.log" if args.v3 else "bot_v4.log")
     cfg = load_config()
+    if not args.v3:
+        cfg["risk_per_leg"] = cfg["risk_per_leg_v4"]
+        v3_data, S1.DATA = S1.DATA, S1.DATA.replace(".csv", "_v4.csv")   # two bots must not write one file
+        if os.path.exists(v3_data) and not os.path.exists(S1.DATA):
+            shutil.copyfile(v3_data, S1.DATA)
     mode = "live" if args.live else "paper"
-    _lock = InstanceLock(os.path.join(HERE, f".bot_{mode}.lock"))
+    _lock = InstanceLock(os.path.join(HERE, f".bot_{mode}{'' if args.v3 else '_v4'}.lock"))
     try:
         bot, mode = make_bot(args, cfg)
     except SafeMode as e:
@@ -194,7 +211,7 @@ def main():
         if input(f"LIVE trading {cfg['symbol']} on Delta with {cfg['risk_per_leg']:.1%} risk per leg. Type LIVE: ") != "LIVE":
             raise SystemExit("aborted")
 
-    log.info("bot started: mode=%s symbol=%s risk/leg=%.2f%% %s", mode, cfg["symbol"], 100 * cfg["risk_per_leg"],
+    log.info("bot started: strategy %d mode=%s symbol=%s risk/leg=%.2f%% %s", 3 if args.v3 else 4, mode, cfg["symbol"], 100 * cfg["risk_per_leg"],
              "(single cycle)" if args.once else "")
     fails = 0
     while True:

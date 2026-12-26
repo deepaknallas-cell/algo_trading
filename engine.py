@@ -23,10 +23,12 @@ import pandas as pd
 
 import BOSChoCH_strategy2 as S2
 import BOSChoCH_strategy3 as S3
+import BOSChoCH_strategy4 as S4
 from executors import round_stop
 
 log = logging.getLogger("engine")
 LEGS = ("A", "B")
+LEGS_V4 = ("A", "B", "C")
 
 
 @dataclass
@@ -51,24 +53,35 @@ def evaluate(df15):
     return {"A": a, "B": b}, end
 
 
+def evaluate_v4(df15):
+    """Strategy 4: legs A and B as above plus leg C (1h trendline retest)."""
+    desired, end = evaluate(df15)
+    desired["C"] = None
+    for t in S4.leg_c_trades(df15, 0.01):
+        if t.get("open"):
+            desired["C"] = Desired(int(t["dir"]), float(t["sl"]), t["entry_time"])
+    return desired, end
+
+
 class SafeMode(Exception):
     pass
 
 
 class Bot:
-    def __init__(self, ex, cfg, state_path, trades_path, mode):
+    def __init__(self, ex, cfg, state_path, trades_path, mode, legs=LEGS):
+        self.legs = legs
         self.ex, self.cfg, self.state_path, self.trades_path, self.mode = ex, cfg, state_path, trades_path, mode
         self.state = self._load()
 
     # ------------------------------------------------------------------ state
     def _load(self):
         if not os.path.exists(self.state_path):
-            return dict(version=1, legs={"A": None, "B": None}, last_decision=None, safe_mode=False, safe_reason="",
+            return dict(version=1, legs={k: None for k in self.legs}, last_decision=None, safe_mode=False, safe_reason="",
                         day=None, day_start_equity=None, paper=None)
         try:
             with open(self.state_path, encoding="utf-8") as f:
                 s = json.load(f)
-            assert set(s["legs"]) == set(LEGS)
+            assert set(s["legs"]) == set(self.legs)
             return s
         except Exception as e:                                     # corrupted state: never guess positions
             raise SafeMode(f"state file unreadable ({e}); fix or remove {self.state_path} after checking the exchange")
@@ -114,7 +127,7 @@ class Bot:
     def reconcile(self):
         """Bring legs in line with the exchange: stop fills close legs; a lost stop is re-placed."""
         explained = False
-        for name in LEGS:
+        for name in self.legs:
             leg = self.state["legs"][name]
             if not leg:
                 continue
@@ -229,7 +242,7 @@ class Bot:
 
     # ------------------------------------------------------------------ cycle
     def cycle(self, df15):
-        desired, now = evaluate(df15)
+        desired, now = (evaluate_v4 if "C" in self.legs else evaluate)(df15)
         self.now = now
         price = float(df15.close.iloc[-1])
         self.reconcile()
@@ -239,25 +252,25 @@ class Bot:
             log.warning("safe mode (%s): monitoring only, no orders", self.state["safe_reason"])
         else:
             grace = pd.Timedelta(minutes=self.cfg["entry_grace_minutes"])
-            for name in LEGS:                                           # exits first
+            for name in self.legs:                                           # exits first
                 leg, want = self.state["legs"][name], desired[name]
                 if leg and (not want or str(want.signal_time) != leg["signal_time"]):
                     self._close(name, "strategy exit")
-            for name in LEGS:
+            for name in self.legs:
                 leg, want = self.state["legs"][name], desired[name]
                 if not leg and want and now - want.signal_time <= grace:
                     self._open(name, want, price, now)
-                elif leg and want and name == "B":
+                elif leg and want and name in ("B", "C"):
                     self._trail(name, want)
             self.reconcile()
         self.state["last_decision"] = str(now)
         legs = {k: (f"{'L' if v['dir'] > 0 else 'S'}{v['qty']}@{v['entry']} sl {v['sl']}" if v else "flat")
                 for k, v in self.state["legs"].items()}
-        log.info("candle %s close %.1f | equity %.2f | position %d | A: %s | B: %s", now, price, self.ex.balance(),
-                 self.ex.position(), legs["A"], legs["B"])
+        log.info("candle %s close %.1f | equity %.2f | position %d | %s", now, price, self.ex.balance(),
+                 self.ex.position(), " | ".join(f"{k}: {v}" for k, v in legs.items()))
 
     def flatten(self):
-        for name in LEGS:
+        for name in self.legs:
             if self.state["legs"][name]:
                 self._close(name, "manual flatten")
         rest = self.ex.position()

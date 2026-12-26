@@ -2,6 +2,7 @@
   "base_url": "https://api.india.delta.exchange",
   "symbol": "BTCUSD",
   "risk_per_leg": 0.01,
+  "risk_per_leg_v4": 0.00667,
   "max_leverage": 5.0,
   "max_contracts_per_leg": 5000,
   "exchange_leverage": 10,
